@@ -6,14 +6,18 @@
 typedef struct {
   void *buffer;
   size_t buf_size;
-} memory_t;
+} mem_t;
 
-void *malloc_simple(memory_t mem, size_t block_size);
+void init_simple(mem_t mem);
 
-void *free_simple(memory_t mem, void *block);
+void *malloc_simple(mem_t mem, size_t block_size);
 
-void *malloc_segfit(memory_t mem, size_t block_size);
+void free_simple(mem_t mem, void *block);
 
-void *free_segfit(memory_t mem, void *block);
+void init_segfit(mem_t mem);
+
+void *malloc_segfit(mem_t mem, size_t block_size);
+
+void free_segfit(mem_t mem, void *block);
 
 #endif
