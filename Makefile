@@ -13,11 +13,9 @@ CFLAGS  += -O0 -fsanitize=address,undefined -fno-omit-frame-pointer
 BUILD    = build-san
 endif
 
-LIB_SRCS = src/common/memlib.c \
-           src/common/registry.c \
-           src/common/libc_alloc.c \
-           src/simple/simple_alloc.c \
-           src/segfit/segfit_alloc.c
+LIB_SRCS = src/registry.c \
+           src/simple_alloc.c \
+           src/segfit_alloc.c
 
 LIB_OBJS = $(LIB_SRCS:%.c=$(BUILD)/%.o)
 HEADERS  = $(wildcard include/*.h)

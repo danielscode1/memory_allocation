@@ -1,23 +1,25 @@
 /*
- * Benchmarks: run the same workloads against each allocator and report
- * throughput and memory utilization.
+ * Benchmarks: run the same workloads against each allocator.
  *
- *   ./build/benchmark                   # all allocators, table output
+ *   ./build/benchmark                   # all allocators
  *   ./build/benchmark simple segfit     # just these
  *   ./build/benchmark --csv > out.csv   # CSV for plotting
  *
- * Metrics
- *   ops        number of malloc + free + realloc calls
- *   Mops/s     ops per second (higher is better)
- *   peak live  most bytes the workload had allocated at one time
- *   heap       bytes the allocator took from its region (heap_size())
- *   util       peak live / heap: how well the allocator avoids
- *              fragmentation and overhead (higher is better, max 100%)
+ * Part 1, speed: each workload runs in a large buffer (SPEED_BUF).
+ *   ops      number of malloc + free calls
+ *   Mops/s   ops per second, fastest of REPS runs (higher is better)
  *
- * To add a workload: write a function taking ctx_t*, use b_malloc / b_free /
- * b_realloc (so bytes are counted), and add it to workloads[].
+ * Part 2, memory efficiency: each experiment fills a small buffer (FILL_BUF)
+ * until malloc returns NULL.
+ *   util     bytes the program had allocated when malloc first failed,
+ *            divided by the buffer size. Lost to headers/footers, alignment
+ *            padding and fragmentation (higher is better, max 100%).
+ *   libc is skipped here, since it ignores the buffer.
+ *
+ * To add a workload or experiment: write a function taking ctx_t*, use
+ * b_malloc / b_free, and add it to the table below it.
  */
-#include "allocator.h"
+#include "registry.h"
 
 #include <stdint.h>
 #include <stdio.h>
@@ -25,11 +27,14 @@
 #include <string.h>
 #include <time.h>
 
-#define SEED 12345
-#define REPS 3 /* each measurement is repeated; the fastest run is reported */
+#define SEED      12345
+#define REPS      3                     /* speed runs; the fastest is reported */
+#define SPEED_BUF ((size_t)256 << 20)   /* 256 MiB */
+#define FILL_BUF  ((size_t)1 << 20)     /* 1 MiB */
 
 typedef struct {
-    const allocator_t *a;
+    const allocator_ops_t *a;
+    mem_t mem;
     size_t ops;
     size_t live;      /* bytes currently allocated by the workload */
     size_t peak_live; /* max of live */
@@ -56,47 +61,39 @@ static uint64_t rng(void)
 }
 static size_t rand_range(size_t lo, size_t hi) { return lo + rng() % (hi - lo + 1); }
 
-static void track(ctx_t *c, size_t add, size_t sub)
+/* malloc that may fail (returns NULL), used by the fill experiments. */
+static void *b_try_malloc(ctx_t *c, size_t n)
 {
-    c->live = c->live + add - sub;
+    char *p = c->a->malloc(c->mem, n);
+    c->ops++;
+    if (!p)
+        return NULL;
+    p[0] = 1; /* touch the memory, like a real program would */
+    c->live += n;
     if (c->live > c->peak_live)
         c->peak_live = c->live;
+    return p;
 }
 
+/* malloc that must succeed, used by the speed workloads. */
 static void *b_malloc(ctx_t *c, size_t n)
 {
-    char *p = c->a->malloc(n);
+    void *p = b_try_malloc(c, n);
     if (!p) {
-        fprintf(stderr, "%s: malloc(%zu) failed\n", c->a->name, n);
+        fprintf(stderr, "%s: malloc(%zu) failed (out of buffer?)\n", c->a->name, n);
         exit(1);
     }
-    p[0] = 1; /* touch the memory, like a real program would */
-    c->ops++;
-    track(c, n, 0);
     return p;
 }
 
 static void b_free(ctx_t *c, void *p, size_t n)
 {
-    c->a->free(p);
+    c->a->free(c->mem, p);
     c->ops++;
-    track(c, 0, n);
+    c->live -= n;
 }
 
-static void *b_realloc(ctx_t *c, void *p, size_t old_n, size_t new_n)
-{
-    char *q = c->a->realloc(p, new_n);
-    if (!q) {
-        fprintf(stderr, "%s: realloc(%zu) failed\n", c->a->name, new_n);
-        exit(1);
-    }
-    q[new_n - 1] = 1;
-    c->ops++;
-    track(c, new_n, old_n);
-    return q;
-}
-
-/* ---- workloads ---------------------------------------------------------- */
+/* ---- part 1: speed workloads -------------------------------------------- */
 
 /* Many small blocks of one size, allocated and freed in batches. */
 static void wl_fixed_small(ctx_t *c)
@@ -133,28 +130,8 @@ static void wl_random_mixed(ctx_t *c)
             b_free(c, p[k], sz[k]);
 }
 
-/* Growing buffers (like a vector/string), interleaved so they get in each other's way. */
-static void wl_realloc_grow(ctx_t *c)
-{
-    enum { BUFS = 100, MAX = 65536 };
-    void *p[BUFS];
-    size_t sz[BUFS];
-    for (int i = 0; i < BUFS; i++) {
-        sz[i] = 16;
-        p[i] = b_malloc(c, sz[i]);
-    }
-    for (size_t s = 32; s <= MAX; s *= 2) {
-        for (int i = 0; i < BUFS; i++) {
-            p[i] = b_realloc(c, p[i], sz[i], s);
-            sz[i] = s;
-        }
-    }
-    for (int i = 0; i < BUFS; i++)
-        b_free(c, p[i], sz[i]);
-}
-
 /* Alternate small/large blocks, free the large ones, then ask for medium
- * ones. A good allocator reuses (splits) the holes; a bad one grows the heap. */
+ * ones that fit into the holes. Speed of searching a fragmented heap. */
 static void wl_fragmentation(ctx_t *c)
 {
     enum { N = 20000, SMALL = 16, LARGE = 512, MEDIUM = 256 };
@@ -169,59 +146,112 @@ static void wl_fragmentation(ctx_t *c)
         b_free(c, p[i], i % 2 ? MEDIUM : SMALL);
 }
 
+/* ---- part 2: memory-efficiency experiments ------------------------------ */
+
+enum { MAX_BLOCKS = FILL_BUF / 16 };
+static void *fp[MAX_BLOCKS];
+static size_t fsz[MAX_BLOCKS];
+
+/* Allocate sizes from next_size() until malloc fails; returns block count. */
+static size_t fill(ctx_t *c, size_t start, size_t (*next_size)(void))
+{
+    size_t n = start;
+    while (n < MAX_BLOCKS) {
+        fsz[n] = next_size();
+        if (!(fp[n] = b_try_malloc(c, fsz[n])))
+            break;
+        n++;
+    }
+    return n;
+}
+
+static size_t size_16(void) { return 16; }
+static size_t size_256(void) { return 256; }
+static size_t size_random(void) { return rand_range(8, 1024); }
+
+static void ex_fill_16(ctx_t *c) { fill(c, 0, size_16); }
+static void ex_fill_256(ctx_t *c) { fill(c, 0, size_256); }
+static void ex_fill_random(ctx_t *c) { fill(c, 0, size_random); }
+
+/* Fill with random sizes, free a random half, fill again. The holes left
+ * behind are the fragmentation the allocator has to cope with. */
+static void ex_fill_after_free(ctx_t *c)
+{
+    size_t n = fill(c, 0, size_random);
+    size_t kept = 0;
+    for (size_t i = 0; i < n; i++) {
+        if (rng() % 2) {
+            b_free(c, fp[i], fsz[i]);
+        } else {
+            fp[kept] = fp[i];
+            fsz[kept] = fsz[i];
+            kept++;
+        }
+    }
+    fill(c, kept, size_random);
+}
+
+/* ---- driver ------------------------------------------------------------- */
+
 typedef struct {
     const char *name;
     void (*fn)(ctx_t *);
 } workload_t;
 
-static const workload_t workloads[] = {
+static const workload_t speed_workloads[] = {
     { "fixed_small",   wl_fixed_small },
     { "random_mixed",  wl_random_mixed },
-    { "realloc_grow",  wl_realloc_grow },
     { "fragmentation", wl_fragmentation },
 };
 
-/* ---- driver ------------------------------------------------------------- */
+static const workload_t fill_experiments[] = {
+    { "fill_16",         ex_fill_16 },
+    { "fill_256",        ex_fill_256 },
+    { "fill_random",     ex_fill_random },
+    { "fill_after_free", ex_fill_after_free },
+};
 
 static int csv;
+static void *speed_buf, *fill_buf;
 
-static void run(const allocator_t *a, const workload_t *w)
+static void run_speed(const allocator_ops_t *a, const workload_t *w)
 {
     ctx_t c;
     double secs = 0;
-    size_t heap = 0;
     for (int rep = 0; rep < REPS; rep++) {
-        c = (ctx_t){ .a = a };
-        if (a->init() != 0) {
-            fprintf(stderr, "%s: init failed\n", a->name);
-            exit(1);
-        }
+        c = (ctx_t){ .a = a, .mem = { speed_buf, SPEED_BUF } };
+        a->init(c.mem);
         rng_state = SEED;
         double t0 = now_sec();
         w->fn(&c);
         double t = now_sec() - t0;
         if (rep == 0 || t < secs)
             secs = t;
-        heap = a->heap_size ? a->heap_size() : 0;
-        a->destroy();
     }
-
-    if (csv) {
-        printf("%s,%s,%zu,%.6f,%zu,%zu\n", a->name, w->name, c.ops, secs,
-               c.peak_live, heap);
-        return;
-    }
-    printf("%-8s %-14s %9zu %9.2f %8.1f %12zu ", a->name, w->name, c.ops,
-           secs * 1e3, c.ops / secs / 1e6, c.peak_live / 1024);
-    if (heap)
-        printf("%10zu %6.1f%%\n", heap / 1024, 100.0 * c.peak_live / heap);
+    if (csv)
+        printf("speed,%s,%s,%zu,%.6f,\n", a->name, w->name, c.ops, secs);
     else
-        printf("%10s %7s\n", "-", "-");
+        printf("%-8s %-16s %9zu %9.2f %8.1f\n", a->name, w->name, c.ops,
+               secs * 1e3, c.ops / secs / 1e6);
+}
+
+static void run_fill(const allocator_ops_t *a, const workload_t *w)
+{
+    ctx_t c = { .a = a, .mem = { fill_buf, FILL_BUF } };
+    a->init(c.mem);
+    rng_state = SEED;
+    w->fn(&c);
+    double util = (double)c.live / FILL_BUF;
+    if (csv)
+        printf("memory,%s,%s,%zu,,%.4f\n", a->name, w->name, c.ops, util);
+    else
+        printf("%-8s %-16s %12zu %6.1f%%\n", a->name, w->name, c.live / 1024,
+               100.0 * util);
 }
 
 int main(int argc, char **argv)
 {
-    const allocator_t *selected[16];
+    const allocator_ops_t *selected[16];
     size_t n = 0;
 
     for (int i = 1; i < argc; i++) {
@@ -239,14 +269,35 @@ int main(int argc, char **argv)
         for (; n < num_allocators; n++)
             selected[n] = allocators[n];
 
-    if (csv)
-        printf("allocator,workload,ops,seconds,peak_live_bytes,heap_bytes\n");
-    else
-        printf("%-8s %-14s %9s %9s %8s %12s %10s %7s\n", "alloc", "workload",
-               "ops", "time ms", "Mops/s", "peak live KB", "heap KB", "util");
+    /* malloc returns 16-byte aligned memory; touch it all once so page
+     * faults don't end up in the timings. */
+    speed_buf = malloc(SPEED_BUF);
+    fill_buf = malloc(FILL_BUF);
+    if (!speed_buf || !fill_buf) {
+        fprintf(stderr, "could not allocate benchmark buffers\n");
+        return 1;
+    }
+    memset(speed_buf, 0, SPEED_BUF);
 
-    for (size_t w = 0; w < sizeof workloads / sizeof workloads[0]; w++)
+    if (csv)
+        printf("kind,allocator,workload,ops,seconds,util\n");
+    else
+        printf("SPEED (buffer %zu MiB)\n%-8s %-16s %9s %9s %8s\n", SPEED_BUF >> 20,
+               "alloc", "workload", "ops", "time ms", "Mops/s");
+    for (size_t w = 0; w < sizeof speed_workloads / sizeof speed_workloads[0]; w++)
         for (size_t i = 0; i < n; i++)
-            run(selected[i], &workloads[w]);
+            run_speed(selected[i], &speed_workloads[w]);
+
+    if (!csv)
+        printf("\nMEMORY EFFICIENCY (buffer %zu KiB, filled until malloc fails)\n"
+               "%-8s %-16s %12s %7s\n", FILL_BUF >> 10,
+               "alloc", "experiment", "live KB", "util");
+    for (size_t w = 0; w < sizeof fill_experiments / sizeof fill_experiments[0]; w++)
+        for (size_t i = 0; i < n; i++)
+            if (selected[i]->bounded)
+                run_fill(selected[i], &fill_experiments[w]);
+
+    free(speed_buf);
+    free(fill_buf);
     return 0;
 }
