@@ -13,10 +13,10 @@ int main() {
   };
 
   // simple allocator test run
-  init_simple(&mem);
-  pointer = malloc_simple(&mem, ALLOC_SIZE);
+  init_simple(mem);
+  pointer = malloc_simple(mem.buffer, ALLOC_SIZE);
   if (!pointer) return EXIT_FAILURE;
-  free_simple(&mem, pointer);
+  free_simple(mem.buffer, pointer);
 
   // segfit allocator test run
   init_segfit(&mem);
