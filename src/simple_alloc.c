@@ -1,59 +1,112 @@
-/*
- * simple_alloc.c - Part 1: simple allocator
- * Owner: TODO
- *
- * Interface (allocator.h): the caller owns a buffer and passes it in as
- * mem_t { buffer, buf_size } on every call. mem_t is passed BY VALUE, so the
- * allocator cannot store anything in it: all its state (e.g. a pointer to
- * the first free block) has to live inside the buffer itself, typically in
- * a small header at the start. No globals means several independent
- * allocator instances can exist at once, one per buffer.
- *
- * Suggested design: implicit free list (CS:APP, section 9.9)
- *   - init: turn the whole buffer into one big free block.
- *   - Each block has a header (block size | allocated bit) and a footer with
- *     the same value (a "boundary tag"), so free() can find the previous block.
- *   - malloc: first-fit scan over all blocks; split the block if the leftover
- *     is big enough to be its own block; return NULL if nothing fits.
- *   - free:   clear the allocated bit, then coalesce with free neighbours.
- *
- * ---------------------------------------------------------------------------
- * PLACEHOLDER: the code below is a bump allocator, so the tests and benchmarks
- * work from day one. It never reuses memory (free does nothing), so the
- * tests "reuse" and "coalesce" fail until you replace it.
- * ---------------------------------------------------------------------------
- */
 #include "allocator.h"
 #include "common.h"
 
-/* Placeholder state, kept at the start of the buffer. */
-typedef struct {
-    size_t used; /* bytes of the buffer handed out so far (incl. this header) */
-} simple_state_t;
+#define TAIL 0u
 
-#define STATE_SIZE ALIGN_UP(sizeof(simple_state_t))
+#define HDR_NEXT 0u
+#define HDR_SIZE 1u
 
-void init_simple(mem_t mem)
-{
-    simple_state_t *s = mem.buffer;
-    s->used = STATE_SIZE;
+#define HEADER_SIZE (2 * sizeof(uint32_t))
+
+int init_simple(mem_t mem) {
+  // check the mem struct
+  if (!mem.buffer)
+    return ERR_BUFFER;
+  if (mem.buf_size < 2 * HEADER_SIZE)
+    return ERR_BUFFER;
+
+  // calculate and check free tail_offset
+  size_t tail_offset = mem.buf_size - HEADER_SIZE;
+  if (tail_offset > UINT32_MAX)
+    return ERR_BUFFER;
+
+  // store tail header
+  uint8_t *buf_bytes = (uint8_t *)(mem.buffer);
+  uint32_t *tail_ptr = (uint32_t *)(buf_bytes + tail_offset);
+  tail_ptr[HDR_NEXT] = TAIL;
+  tail_ptr[HDR_SIZE] = 0;
+
+  // store initial header
+  uint32_t *head_ptr = (uint32_t *)(mem.buffer);
+  head_ptr[HDR_NEXT] = (uint32_t)tail_offset;
+  head_ptr[HDR_SIZE] = 0;
+
+  return EXIT_SUCCESS;
 }
 
-void *malloc_simple(mem_t mem, size_t block_size)
-{
-    simple_state_t *s = mem.buffer;
-    if (block_size == 0 || block_size > mem.buf_size)
-        return NULL;
-    size_t need = ALIGN_UP(block_size);
-    if (need > mem.buf_size - s->used)
-        return NULL;
-    void *p = (char *)mem.buffer + s->used;
-    s->used += need;
-    return p;
+void *malloc_simple(void *mem, size_t block_size) {
+  // check arguments
+  if (!mem)
+    return NULL;
+  if (block_size == 0 || block_size > UINT32_MAX)
+    return NULL;
+
+  // loop init
+  uint8_t *mem_bytes = (uint8_t *)mem;
+
+  uint32_t cur_offset = 0;
+  uint32_t *cur_header = ((uint32_t *)mem_bytes);
+  uint32_t block_end_offset;
+  uint32_t next_offset;
+
+  // searching for a fit gap
+  while (true) {
+    next_offset = cur_header[HDR_NEXT];
+    if (next_offset == TAIL)
+      break;
+
+    block_end_offset = cur_offset + HEADER_SIZE + cur_header[HDR_SIZE];
+
+    if (next_offset > block_end_offset &&
+        next_offset - block_end_offset >= block_size + HEADER_SIZE) {
+      // allocate memory
+      uint32_t *new_header = (uint32_t *)(mem_bytes + block_end_offset);
+      new_header[HDR_NEXT] = next_offset;
+      new_header[HDR_SIZE] = (uint32_t)block_size;
+      cur_header[HDR_NEXT] = block_end_offset;
+
+      return (void *)(((uint8_t *)new_header) + HEADER_SIZE);
+    }
+
+    cur_offset = next_offset;
+    cur_header = (uint32_t *)(mem_bytes + next_offset);
+  }
+
+  return NULL;
 }
 
-void free_simple(mem_t mem, void *block)
-{
-    (void)mem;
-    (void)block; /* TODO */
+void free_simple(void *mem, void *block) {
+  // check arguments
+  if (!mem)
+    return;
+  if (!block)
+    return;
+
+  // loop init
+  uint8_t *mem_bytes = (uint8_t *)mem;
+  uint8_t *block_bytes = (uint8_t *)block;
+
+  // guarding against first header removal
+  if (block_bytes < mem_bytes + 2 * HEADER_SIZE)
+    return;
+
+  uint32_t *prev_header = NULL;
+  uint32_t *cur_header = ((uint32_t *)mem_bytes);
+  uint32_t next_offset;
+
+  // searching for the freed block
+  while (true) {
+    next_offset = cur_header[HDR_NEXT];
+    if (next_offset == TAIL || (uint8_t *)cur_header > block_bytes)
+      return;
+
+    if ((uint8_t *)cur_header + HEADER_SIZE == block_bytes) {
+      prev_header[HDR_NEXT] = next_offset;
+
+      return;
+    }
+
+    prev_header = cur_header;
+    cur_header = (uint32_t *)(mem_bytes + next_offset);
+  }
 }

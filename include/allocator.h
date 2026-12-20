@@ -8,11 +8,11 @@ typedef struct {
   size_t buf_size;
 } mem_t;
 
-void init_simple(mem_t *mem);
+int init_simple(mem_t mem);
 
-void *malloc_simple(mem_t *mem, size_t block_size);
+void *malloc_simple(void *mem, size_t block_size);
 
-void free_simple(mem_t *mem, void *block);
+void free_simple(void *mem, void *block);
 
 void init_segfit(mem_t *mem);
 
