@@ -12,9 +12,12 @@
  * and E(t) (end of the highest live block = how high the heap goes), and splits
  * H_min at its peak:
  *
- *   H_min = P + internal fragmentation (R - P: headers, leftovers)
- *             + external fragmentation (E - R: holes between blocks)
- *             + unused tail            (H_min - E: end marker, a few bytes)
+ *   H_min = P
+ *         + R - P      headers (8 bytes of metadata per block)
+ *                      + internal fragmentation (leftover inside a block: segfit
+ *                        keeps up to 19 extra bytes when a free block is not split)
+ *         + E - R      external fragmentation (holes between blocks)
+ *         + H_min - E  unused tail (end marker, a few bytes)
  */
 #include "bench.h"
 

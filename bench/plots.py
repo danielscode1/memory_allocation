@@ -34,6 +34,7 @@ ALLOCATORS = ["simple", "segfit"]
 COLOR = {"simple": "#257de0", "segfit": "#f47230"}
 GRAY = "#555555"
 MAIN = ["fixed_small", "random_mixed", "frag_fit", "frag_nofit"]
+HEADER_BYTES = 8   # both allocators put an 8-byte header before each block
 
 # What happens during each phase of the workloads, for the memory-over-time plots:
 # (first op, last op, label). The frag workloads have 4 clear phases.
@@ -188,8 +189,10 @@ def memory(mem):
                 r = d.loc[a]
                 row[f"{a}_min_heap_bytes"] = int(r.min_heap)
                 row[f"{a}_utilization"] = round(r.utilization, 4)
-                row[f"{a}_internal_frag_pct"] = round(100 * r.internal_frag_at_peak / r.min_heap, 1)
-                row[f"{a}_external_frag_pct"] = round(100 * r.external_frag_at_peak / r.min_heap, 1)
+                headers = HEADER_BYTES * r.live_blocks_at_peak
+                row[f"{a}_headers_pct"] = round(100 * headers / r.min_heap, 2)
+                row[f"{a}_internal_frag_pct"] = round(100 * (r.internal_frag_at_peak - headers) / r.min_heap, 2)
+                row[f"{a}_external_frag_pct"] = round(100 * r.external_frag_at_peak / r.min_heap, 2)
                 row[f"{a}_monotone"] = r.monotone
         rows.append(row)
     summary = pd.DataFrame(rows)
@@ -246,15 +249,21 @@ def memory(mem):
         ax.set_xlabel("block size")
         ax.set_ylabel("U")
         ax.set_title("Memory utilization vs block size", loc="left", pad=28)
-        subtitle(ax, "both allocators add an 8-byte header to each block: it costs 33 % at 16 B, nothing above 1 KiB")
+        subtitle(ax, "both allocators add an 8-byte header to each block: it costs 33 % at 16 B, almost nothing above 1 KiB")
         ax.legend(loc="lower right")
         save(fig, "4_memory_by_size.png")
 
     # Figure 5: breakdown of H_min at the moment the heap is highest.
+    # headers  = 8 bytes of metadata per live block (both allocators)
+    # leftover = rest of R - P: bytes inside a block beyond request + header
+    #            (internal fragmentation; segfit only, when a free block is not split)
+    mem = mem.copy()
+    mem["headers"] = HEADER_BYTES * mem.live_blocks_at_peak
+    mem["other"] = mem.internal_frag_at_peak - mem.headers + mem.unused_tail
     parts = [("requested (P)", "requested_at_peak", "#4d4d4d"),
-             ("headers (internal frag.)", "internal_frag_at_peak", "#b5b5b5"),
-             ("holes (external frag.)", "external_frag_at_peak", "#e4572e"),
-             ("end of buffer", "unused_tail", "#eeeeee")]
+             ("headers (8 B per block)", "headers", "#b5b5b5"),
+             ("holes (external fragmentation)", "external_frag_at_peak", "#e4572e"),
+             ("other (leftovers in blocks, end marker)", "other", "#eeeeee")]
     order = [(w, a) for w in MAIN for a in ALLOCATORS
              if len(mem[(mem.workload == w) & (mem.allocator == a)])]
     fig, ax = plt.subplots(figsize=(11, 5.8))
@@ -278,8 +287,8 @@ def memory(mem):
     ax.xaxis.set_major_formatter(mticker.PercentFormatter())
     ax.set_xlabel("share of H_min, at the moment the heap is highest")
     ax.set_title("Where the memory goes", loc="left", pad=28)
-    subtitle(ax, "H_min = requested + headers + holes  ·  the red part is memory lost to fragmentation")
-    ax.legend(loc="upper center", bbox_to_anchor=(0.5, -0.12), ncol=4, fontsize=11)
+    subtitle(ax, "H_min = requested + headers + holes  ·  internal fragmentation (leftovers) stays below 0.1 %")
+    ax.legend(loc="upper center", bbox_to_anchor=(0.5, -0.12), ncol=2, fontsize=11)
     save(fig, "5_memory_breakdown.png")
 
 

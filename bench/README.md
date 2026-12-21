@@ -51,10 +51,16 @@ Then the workload is replayed once more in a buffer of exactly `H_min` bytes, an
 
 ```
 H_min = requested (P)
-      + headers   = internal fragmentation (8 bytes per block, plus leftovers in segfit)
-      + holes     = external fragmentation (free space between blocks that cannot be used)
-      + end of buffer (a few bytes: end marker)
+      + headers          8 bytes of metadata per block (next offset / size / flags)
+      + leftovers        internal fragmentation: bytes inside a block beyond request
+                         + header (segfit keeps up to 19 when a free block is not split)
+      + holes            external fragmentation: free space between blocks that
+                         cannot be used
+      + end of buffer    a few bytes (end marker)
 ```
+
+Neither allocator rounds sizes up, so internal fragmentation stays below 0.1 %:
+almost all the waste is headers and holes.
 
 The size of each block is read from its header and **checked on every malloc**
 (`simple`: request + 8; `segfit`: between max(request + 8, 20) and that + 19). If
@@ -79,10 +85,10 @@ reporting wrong numbers: update `block_size()` in `memory.c`.
 | `2_throughput_by_size.png` | time vs block size |
 | `3_memory_utilization.png` | U for each workload |
 | `4_memory_by_size.png` | U vs block size |
-| `5_memory_breakdown.png` | H_min split into requested / headers / holes |
+| `5_memory_breakdown.png` | H_min split into requested / headers / holes / other |
 | `6_memory_over_time_<workload>.png` | requested memory and top of each heap over time |
 | `summary_throughput.csv` | per workload: median times, ns per operation, ratio and 95 % CI |
-| `summary_memory.csv` | per workload: max P, H_min, U, internal and external fragmentation |
+| `summary_memory.csv` | per workload: max P, H_min, U, headers, internal and external fragmentation (% of H_min) |
 | `raw/` | every timed run, memory measurements, timelines, machine description, A/A check |
 
 **A/A check** (`raw/aa_check.csv`): `segfit` timed against itself. The ratio must be
