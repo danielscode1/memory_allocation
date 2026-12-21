@@ -1,6 +1,6 @@
 # make           build tests and benchmark (optimized, with debug info)
 # make test      build and run the correctness tests
-# make bench     build and run the benchmarks
+# make bench     run the benchmarks and draw the figures (bench/results/)
 # make SAN=1 test  same, but with AddressSanitizer + UBSan (into build-san/)
 # make clean
 
@@ -25,10 +25,13 @@ all: $(BUILD)/test_alloc $(BUILD)/benchmark
 $(BUILD)/test_alloc: $(LIB_OBJS) $(BUILD)/tests/test_alloc.o
 	$(CC) $(CFLAGS) $^ -o $@
 
-$(BUILD)/benchmark: $(LIB_OBJS) $(BUILD)/bench/bench.o
+BENCH_SRCS = bench/main.c bench/workloads.c bench/throughput.c bench/memory.c
+BENCH_OBJS = $(BENCH_SRCS:%.c=$(BUILD)/%.o)
+
+$(BUILD)/benchmark: $(LIB_OBJS) $(BENCH_OBJS)
 	$(CC) $(CFLAGS) $^ -o $@
 
-$(BUILD)/%.o: %.c $(HEADERS)
+$(BUILD)/%.o: %.c $(HEADERS) bench/bench.h
 	@mkdir -p $(dir $@)
 	$(CC) $(CPPFLAGS) $(CFLAGS) -c $< -o $@
 
@@ -36,7 +39,7 @@ test: $(BUILD)/test_alloc
 	./$(BUILD)/test_alloc
 
 bench: $(BUILD)/benchmark
-	./$(BUILD)/benchmark
+	sh bench/run.sh
 
 clean:
 	rm -rf build build-san

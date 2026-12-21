@@ -43,7 +43,7 @@ src/
   segfit_alloc.c    Part 2  (placeholder for now)
   registry.c        list of allocators + libc baseline
 tests/test_alloc.c         correctness tests (Part 3)
-bench/bench.c              benchmarks (Part 3)
+bench/                     benchmarks (Part 3), see bench/README.md
 ```
 
 ## Build and run
@@ -52,10 +52,8 @@ Needs a C compiler and `make` (macOS or Linux).
 
 ```sh
 make test                          # all tests, all allocators
-make bench                         # all benchmarks
+make bench                         # all benchmarks + figures (bench/results/)
 ./build/test_alloc simple          # test one allocator
-./build/benchmark simple segfit    # benchmark selected allocators
-./build/benchmark --csv > results.csv   # for plots
 make SAN=1 test                    # with AddressSanitizer + UBSan
 make clean
 ```
@@ -66,17 +64,13 @@ fail for `simple` and `segfit`, as they should.
 
 ## Benchmarks
 
-**Speed**: each workload runs in a 256 MiB buffer; `Mops/s` is malloc + free calls per
-second (fastest of 3 runs).
-Workloads: `fixed_small`, `random_mixed`, `fragmentation`.
+`simple` vs `segfit` on two metrics, over 4 workloads (`fixed_small`, `random_mixed`,
+`frag_fit`, `frag_nofit`) and a block-size sweep:
 
-**Memory efficiency**: each experiment fills a 1 MiB buffer until `malloc` returns
-`NULL`. `util` = bytes allocated at that point / buffer size. Headers, padding and
-fragmentation lower it. libc is skipped here because it ignores the buffer.
-Experiments: `fill_16`, `fill_256`, `fill_random`, `fill_after_free` (fill, free a random
-half, fill again).
+- **throughput**: time to run a whole workload (median of 10 runs);
+- **memory utilization**: `U = peak requested memory / smallest heap that works`.
 
-All use a fixed seed, so every allocator gets the exact same requests.
+Details, workloads and outputs: [bench/README.md](bench/README.md).
 
 ## Who does what
 
