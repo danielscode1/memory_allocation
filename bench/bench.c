@@ -220,7 +220,10 @@ static void run_speed(const allocator_ops_t *a, const workload_t *w)
     double secs = 0;
     for (int rep = 0; rep < REPS; rep++) {
         c = (ctx_t){ .a = a, .mem = { speed_buf, SPEED_BUF } };
-        a->init(c.mem);
+        if (a->init(c.mem) != 0) {
+            fprintf(stderr, "%s: init failed\n", a->name);
+            exit(1);
+        }
         rng_state = SEED;
         double t0 = now_sec();
         w->fn(&c);
@@ -238,7 +241,10 @@ static void run_speed(const allocator_ops_t *a, const workload_t *w)
 static void run_fill(const allocator_ops_t *a, const workload_t *w)
 {
     ctx_t c = { .a = a, .mem = { fill_buf, FILL_BUF } };
-    a->init(c.mem);
+    if (a->init(c.mem) != 0) {
+        fprintf(stderr, "%s: init failed\n", a->name);
+        exit(1);
+    }
     rng_state = SEED;
     w->fn(&c);
     double util = (double)c.live / FILL_BUF;

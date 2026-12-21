@@ -47,7 +47,10 @@ static mem_t new_mem(size_t size)
         exit(2);
     }
     bufs[nbufs++] = m.buffer;
-    A->init(m);
+    if (A->init(m) != 0) {
+        fprintf(stderr, "%s: init failed for a %zu-byte buffer\n", A->name, size);
+        exit(2);
+    }
     return m;
 }
 
@@ -198,17 +201,18 @@ typedef struct {
     const char *name;
     void (*fn)(void);
     int needs_bounded; /* skipped for libc, which ignores the buffer */
+    int needs_aligned; /* skipped for allocators that don't promise alignment */
 } test_t;
 
 static const test_t tests[] = {
-    { "basic",         test_basic,         0 },
-    { "edge_cases",    test_edge_cases,    0 },
-    { "alignment",     test_alignment,     0 },
-    { "no_overlap",    test_no_overlap,    0 },
-    { "out_of_memory", test_out_of_memory, 1 },
-    { "reuse",         test_reuse,         1 },
-    { "coalesce",      test_coalesce,      1 },
-    { "random_stress", test_random_stress, 0 },
+    { "basic",         test_basic,         0, 0 },
+    { "edge_cases",    test_edge_cases,    0, 0 },
+    { "alignment",     test_alignment,     0, 1 },
+    { "no_overlap",    test_no_overlap,    0, 0 },
+    { "out_of_memory", test_out_of_memory, 1, 0 },
+    { "reuse",         test_reuse,         1, 0 },
+    { "coalesce",      test_coalesce,      1, 0 },
+    { "random_stress", test_random_stress, 0, 0 },
 };
 
 static int run_allocator(const allocator_ops_t *a)
@@ -218,7 +222,7 @@ static int run_allocator(const allocator_ops_t *a)
     printf("== %s ==\n", a->name);
     for (size_t i = 0; i < sizeof tests / sizeof tests[0]; i++) {
         const test_t *t = &tests[i];
-        if (t->needs_bounded && !a->bounded) {
+        if ((t->needs_bounded && !a->bounded) || (t->needs_aligned && !a->aligned)) {
             printf("  SKIP %s\n", t->name);
             continue;
         }

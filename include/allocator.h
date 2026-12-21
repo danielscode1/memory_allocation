@@ -14,10 +14,10 @@ void *malloc_simple(void *mem, size_t block_size);
 
 void free_simple(void *mem, void *block);
 
-void init_segfit(mem_t *mem);
+int init_segfit(mem_t mem);
 
-void *malloc_segfit(mem_t *mem, size_t block_size);
+void *malloc_segfit(void *mem, size_t block_size);
 
-void free_segfit(mem_t *mem, void *block);
+void free_segfit(void *mem, void *block);
 
 #endif

@@ -19,10 +19,10 @@ int main() {
   free_simple(mem.buffer, pointer);
 
   // segfit allocator test run
-  init_segfit(&mem);
-  pointer = malloc_segfit(&mem, ALLOC_SIZE);
+  init_segfit(mem);
+  pointer = malloc_segfit(mem.buffer, ALLOC_SIZE);
   if (!pointer) return EXIT_FAILURE;
-  free_segfit(&mem, pointer);
+  free_segfit(mem.buffer, pointer);
 
   return EXIT_SUCCESS;
 }
