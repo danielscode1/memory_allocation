@@ -15,7 +15,8 @@ endif
 
 LIB_SRCS = src/registry.c \
            src/simple_alloc.c \
-           src/segfit_alloc.c
+           src/segfit_alloc.c \
+           src/segfit_top_alloc.c
 
 LIB_OBJS = $(LIB_SRCS:%.c=$(BUILD)/%.o)
 HEADERS  = $(wildcard include/*.h)

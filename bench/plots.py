@@ -30,8 +30,8 @@ import pandas as pd
 RESULTS = sys.argv[1] if len(sys.argv) > 1 else "results"
 RAW = os.path.join(RESULTS, "raw")
 
-ALLOCATORS = ["simple", "segfit"]
-COLOR = {"simple": "#257de0", "segfit": "#f47230"}
+ALLOCATORS = ["simple", "segfit", "segfit_top"]   # in this order, where present in the data
+COLOR = {"simple": "#257de0", "segfit": "#f47230", "segfit_top": "#2a9d8f"}
 GRAY = "#555555"
 MAIN = ["fixed_small", "random_mixed", "frag_fit", "frag_nofit"]
 HEADER_BYTES = 8   # both allocators put an 8-byte header before each block
@@ -54,6 +54,17 @@ RNG = np.random.default_rng(0)
 
 
 # ---- helpers ------------------------------------------------------------
+
+def present(df):
+    """The allocators of ALLOCATORS that appear in this data, in ALLOCATORS order."""
+    names = set(df.allocator)
+    return [a for a in ALLOCATORS if a in names]
+
+
+def offsets(n, width=0.8):
+    """Bar offsets and bar width for n bars side by side within one group."""
+    w = width / n
+    return [(i - (n - 1) / 2) * w for i in range(n)], w
 
 def save(fig, name):
     fig.tight_layout()
@@ -94,44 +105,60 @@ def median_ratio_ci(a, b, n=5000):
 # ---- metric 1: throughput -----------------------------------------------
 
 def throughput(runs):
+    allocs = present(runs)
     rows = []
     for w, d in runs.groupby("workload", sort=False):
         s, g = d[d.allocator == "simple"], d[d.allocator == "segfit"]
         ratio, lo, hi = median_ratio_ci(s.seconds, g.seconds)
-        rows.append({"workload": w, "group": d.group.iloc[0], "ops": int(d.ops.iloc[0]),
-                     "simple_seconds": s.seconds.median(), "segfit_seconds": g.seconds.median(),
-                     "simple_ns_per_op": s.ns_per_op.median(), "segfit_ns_per_op": g.ns_per_op.median(),
-                     "simple_vs_segfit": ratio, "ci95_low": lo, "ci95_high": hi, "runs": len(s)})
+        row = {"workload": w, "group": d.group.iloc[0], "ops": int(d.ops.iloc[0])}
+        for a in allocs:
+            da = d[d.allocator == a]
+            row[f"{a}_seconds"] = da.seconds.median()
+            row[f"{a}_ns_per_op"] = da.ns_per_op.median()
+        row.update({"simple_vs_segfit": ratio, "ci95_low": lo, "ci95_high": hi, "runs": len(s)})
+        if "segfit_top" in allocs:
+            t = d[d.allocator == "segfit_top"]
+            r2, lo2, hi2 = median_ratio_ci(t.seconds, g.seconds)
+            row.update({"segfit_top_vs_segfit": r2, "segfit_top_ci95_low": lo2, "segfit_top_ci95_high": hi2})
+        rows.append(row)
     summary = pd.DataFrame(rows)
     summary.round(6).to_csv(os.path.join(RESULTS, "summary_throughput.csv"), index=False)
 
     print("THROUGHPUT  (median time to run the workload)")
     for _, r in summary.iterrows():
-        print(f"  {r.workload:13s} simple {human_time(r.simple_seconds):>8s}   segfit {human_time(r.segfit_seconds):>8s}"
-              f"   simple is x{r.simple_vs_segfit:.0f} slower [95% CI {r.ci95_low:.0f}-{r.ci95_high:.0f}]")
+        line = (f"  {r.workload:13s} simple {human_time(r.simple_seconds):>8s}   segfit {human_time(r.segfit_seconds):>8s}"
+                f"   simple is x{r.simple_vs_segfit:.0f} slower [95% CI {r.ci95_low:.0f}-{r.ci95_high:.0f}]")
+        if "segfit_top" in allocs:
+            line += (f"   segfit_top {human_time(r.segfit_top_seconds):>8s}"
+                     f" (x{r.segfit_top_vs_segfit:.2f} of segfit [{r.segfit_top_ci95_low:.2f}-{r.segfit_top_ci95_high:.2f}])")
+        print(line)
 
     # Figure 1: one row per workload, one bar per allocator, labelled with its time.
     main = summary.set_index("workload").reindex([w for w in MAIN if w in set(summary.workload)])
-    fig, ax = plt.subplots(figsize=(11, 5.2))
+    fig, ax = plt.subplots(figsize=(11, 5.2 + 0.8 * (len(allocs) - 2)))
     y = np.arange(len(main))[::-1]
-    for i, a in enumerate(ALLOCATORS):
+    offs, h = offsets(len(allocs))
+    for i, a in enumerate(allocs):
         secs = main[f"{a}_seconds"].values
-        pos = y + (0.2 if i == 0 else -0.2)
-        ax.barh(pos, secs, height=0.36, color=COLOR[a], label=a)
+        pos = y - offs[i]                      # first allocator on top
+        ax.barh(pos, secs, height=h * 0.9, color=COLOR[a], label=a)
         for p, s in zip(pos, secs):
             ax.text(s * 1.12, p, human_time(s), va="center", fontsize=11)
     for yy, (_, r) in zip(y, main.iterrows()):
         ax.text(1.0, yy, f"×{r.simple_vs_segfit:.0f}", transform=ax.get_yaxis_transform(),
                 ha="left", va="center", fontsize=14, fontweight="bold", color=COLOR["simple"])
     ax.set_xscale("log")
-    ax.set_xlim(right=main[["simple_seconds", "segfit_seconds"]].values.max() * 8)
+    ax.set_xlim(right=main[[f"{a}_seconds" for a in allocs]].values.max() * 8)
     ax.xaxis.set_major_formatter(mticker.FuncFormatter(lambda v, _: human_time(v)))
     ax.set_yticks(y)
     ax.set_yticklabels(main.index)
     ax.set_xlabel("time to run the workload (median, log scale)")
     ax.set_title("Throughput: time to run each workload", loc="left", pad=28)
     subtitle(ax, "shorter is better  ·  ×N = how many times slower simple is than segfit")
-    ax.legend(loc="lower right", bbox_to_anchor=(1.0, 1.06), ncol=2)
+    if len(allocs) <= 2:
+        ax.legend(loc="lower right", bbox_to_anchor=(1.0, 1.06), ncol=len(allocs))
+    else:                                      # too wide for the title row: put it under the axis
+        ax.legend(loc="upper center", bbox_to_anchor=(0.5, -0.16), ncol=len(allocs))
     save(fig, "1_throughput.png")
 
     # Figure 2: time vs block size.
@@ -140,7 +167,7 @@ def throughput(runs):
         sweep["size"] = sweep.workload.map(size_of)
         sweep = sweep.sort_values("size")
         fig, ax = plt.subplots(figsize=(11, 5.2))
-        for a in ALLOCATORS:
+        for a in allocs:
             ax.plot(sweep["size"], sweep[f"{a}_seconds"], marker="o", lw=2.5, color=COLOR[a])
             ax.text(sweep["size"].iloc[-1] * 1.3, sweep[f"{a}_seconds"].iloc[-1], a,
                     color=COLOR[a], va="center", fontweight="bold")
@@ -180,11 +207,12 @@ def aa_check(runs):
 # ---- metric 2: memory ---------------------------------------------------
 
 def memory(mem):
+    allocs = present(mem)
     rows = []
     for w, d in mem.groupby("workload", sort=False):
         d = d.set_index("allocator")
         row = {"workload": w, "group": d.group.iloc[0], "peak_requested_bytes": int(d.peak_requested.iloc[0])}
-        for a in ALLOCATORS:
+        for a in allocs:
             if a in d.index:
                 r = d.loc[a]
                 row[f"{a}_min_heap_bytes"] = int(r.min_heap)
@@ -200,7 +228,7 @@ def memory(mem):
 
     print("\nMEMORY  (U = peak requested / smallest heap that works)")
     for _, r in summary.iterrows():
-        print(f"  {r.workload:13s} simple U = {r.simple_utilization:.2f}   segfit U = {r.segfit_utilization:.2f}")
+        print(f"  {r.workload:13s} " + "   ".join(f"{a} U = {r[f'{a}_utilization']:.3f}" for a in allocs))
     if (mem.monotone != "yes").any():
         print("  WARNING: H_min search not monotone for",
               mem[mem.monotone != "yes"][["workload", "allocator"]].values.tolist())
@@ -209,12 +237,13 @@ def memory(mem):
     main = summary.set_index("workload").reindex([w for w in MAIN if w in set(summary.workload)])
     fig, ax = plt.subplots(figsize=(11, 5.2))
     x = np.arange(len(main))
-    for i, a in enumerate(ALLOCATORS):
+    offs, w = offsets(len(allocs))
+    for i, a in enumerate(allocs):
         u = 100 * main[f"{a}_utilization"].values
-        pos = x + (-0.2 if i == 0 else 0.2)
-        ax.bar(pos, u, width=0.38, color=COLOR[a], label=a)
+        pos = x + offs[i]
+        ax.bar(pos, u, width=w * 0.95, color=COLOR[a], label=a)
         for p, v in zip(pos, u):
-            ax.text(p, v + 1.5, f"{v:.0f} %", ha="center", fontsize=12)
+            ax.text(p, v + 1.5, f"{v:.0f} %", ha="center", fontsize=12 if len(allocs) <= 2 else 10)
     ax.set_xticks(x)
     ax.set_xticklabels(main.index)
     ax.set_ylim(0, 110)
@@ -222,7 +251,7 @@ def memory(mem):
     ax.set_ylabel("U = peak requested / H_min")
     ax.set_title("Memory utilization", loc="left", pad=28)
     subtitle(ax, "H_min = smallest heap in which the workload runs  ·  higher is better (100 % = no waste)")
-    ax.legend(loc="lower right", bbox_to_anchor=(1.0, 1.06), ncol=2)
+    ax.legend(loc="lower right", bbox_to_anchor=(1.0, 1.06), ncol=len(allocs))
     save(fig, "3_memory_utilization.png")
 
     # Figure 4: U vs block size (both allocators: 8-byte header, no rounding).
@@ -230,13 +259,13 @@ def memory(mem):
     if len(sweep):
         sweep["size"] = sweep.workload.map(size_of)
         sweep = sweep.sort_values("size")
-        same = np.allclose(sweep.simple_utilization, sweep.segfit_utilization, atol=0.005)
+        same = all(np.allclose(sweep.simple_utilization, sweep[f"{a}_utilization"], atol=0.005) for a in allocs)
         fig, ax = plt.subplots(figsize=(11, 5.2))
         if same:
             u = 100 * sweep.simple_utilization
-            ax.plot(sweep["size"], u, marker="o", lw=2.5, color=GRAY, label="simple = segfit")
+            ax.plot(sweep["size"], u, marker="o", lw=2.5, color=GRAY, label=" = ".join(allocs))
         else:
-            for a in ALLOCATORS:
+            for a in allocs:
                 u = 100 * sweep[f"{a}_utilization"]
                 ax.plot(sweep["size"], u, marker="o", lw=2.5, color=COLOR[a], label=a)
         for s, v in zip(sweep["size"], 100 * sweep.simple_utilization):
@@ -249,7 +278,7 @@ def memory(mem):
         ax.set_xlabel("block size")
         ax.set_ylabel("U")
         ax.set_title("Memory utilization vs block size", loc="left", pad=28)
-        subtitle(ax, "both allocators add an 8-byte header to each block: it costs 33 % at 16 B, almost nothing above 1 KiB")
+        subtitle(ax, "every allocator adds an 8-byte header to each block: it costs 33 % at 16 B, almost nothing above 1 KiB")
         ax.legend(loc="lower right")
         save(fig, "4_memory_by_size.png")
 
@@ -264,9 +293,9 @@ def memory(mem):
              ("headers (8 B per block)", "headers", "#b5b5b5"),
              ("holes (external fragmentation)", "external_frag_at_peak", "#e4572e"),
              ("other (leftovers in blocks, end marker)", "other", "#eeeeee")]
-    order = [(w, a) for w in MAIN for a in ALLOCATORS
+    order = [(w, a) for w in MAIN for a in allocs
              if len(mem[(mem.workload == w) & (mem.allocator == a)])]
-    fig, ax = plt.subplots(figsize=(11, 5.8))
+    fig, ax = plt.subplots(figsize=(11, 5.8 + 0.6 * (len(allocs) - 2) * 4 / 2))
     y = np.arange(len(order))[::-1]
     for yy, (w, a) in zip(y, order):
         r = mem[(mem.workload == w) & (mem.allocator == a)].iloc[0]
@@ -297,7 +326,8 @@ def memory_over_time():
     and how high each allocator's heap goes (colored lines)."""
     for w in MAIN:
         files = {a: os.path.join(RAW, "timeline", f"timeline_{w}_{a}.csv") for a in ALLOCATORS}
-        if not all(os.path.exists(f) for f in files.values()):
+        files = {a: f for a, f in files.items() if os.path.exists(f)}
+        if "simple" not in files or len(files) < 2:
             continue
         data = {a: pd.read_csv(f) for a, f in files.items()}
         # Keep the outline readable: maximum over 120 windows of the run.
@@ -307,10 +337,11 @@ def memory_over_time():
         unit = "MiB" if scale == 2**20 else "KiB"
         req = data["simple"].groupby(pd.cut(data["simple"].op, bins), observed=True).agg(op=("op", "max"), v=("requested", "max"))
         ax.fill_between(req.op, req.v / scale, step="post", color="#cfcfcf", label="requested (P)")
-        for a in ALLOCATORS:
+        styles = {"simple": "-", "segfit": "--", "segfit_top": ":"}
+        for a in data:
             t = data[a]
             top = t.groupby(pd.cut(t.op, bins), observed=True).agg(op=("op", "max"), v=("heap_top", "max"))
-            ls = "-" if a == "simple" else "--"
+            ls = styles.get(a, "-.")
             ax.step(top.op, top.v / scale, where="post", color=COLOR[a], lw=2.5, ls=ls,
                     label=f"{a}: top of the heap (H_min {human_bytes(t.min_heap.iloc[0])})")
         for start, end, label in PHASES.get(w, []):
@@ -327,7 +358,7 @@ def memory_over_time():
         ax.set_title(f"Memory over time: {w}", loc="left", pad=pad)
         if w not in PHASES:
             subtitle(ax, "gap between a line and the gray area = headers + holes")
-        ax.legend(loc="upper center", bbox_to_anchor=(0.5, -0.16), ncol=3, fontsize=10.5)
+        ax.legend(loc="upper center", bbox_to_anchor=(0.5, -0.16), ncol=3 if len(data) <= 2 else 2, fontsize=10.5)
         save(fig, f"6_memory_over_time_{w}.png")
 
 

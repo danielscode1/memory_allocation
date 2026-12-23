@@ -24,7 +24,7 @@ mkdir -p "$RAW/timeline"
 echo "[1/3] A/A check: segfit against itself (the ratio should be 1)"
 $BIN throughput -a segfit,segfit -w main > "$RAW/aa_runs.csv"
 
-echo "[2/3] throughput: simple vs segfit"
+echo "[2/3] throughput: simple vs segfit vs segfit_top"
 $BIN throughput > "$RAW/throughput_runs.csv"
 
 echo "[3/3] memory: H_min, U and breakdown"

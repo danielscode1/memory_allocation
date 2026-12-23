@@ -6,7 +6,7 @@
  *   ./build/benchmark memory     [-w WORKLOADS] [-a ALLOCATORS] [-T TIMELINE_DIR]  > memory.csv
  *
  *   -w  comma-separated workload names or groups ("main", "size"); default: all
- *   -a  comma-separated allocators; default: simple,segfit
+ *   -a  comma-separated allocators; default: simple,segfit,segfit_top
  *       the same allocator twice (-a segfit,segfit) is the A/A check
  *   -r  timed repetitions per allocator (default 10)
  *   -B  size of the throughput buffer in MiB (default 512)
@@ -90,7 +90,7 @@ int main(int argc, char **argv)
     int n_workload_sel = 0, n_allocs = 0, reps = 10;
     size_t buffer_mib = 512;
     const char *timeline_dir = NULL;
-    static char default_allocs[] = "simple,segfit";
+    static char default_allocs[] = "simple,segfit,segfit_top";
 
     for (int i = 2; i < argc; i += 2) {
         if (i + 1 >= argc) usage(argv[0]);

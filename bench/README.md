@@ -1,6 +1,7 @@
 # Benchmark: simple vs segfit
 
-Compares the two allocators of this project on **two metrics**:
+Compares the allocators of this project on **two metrics**: `simple`, `segfit`, and
+`segfit_top` (segfit with a separate top block, see `src/segfit_top_alloc.c`):
 
 1. **Throughput**: how long it takes to run a whole workload (many `malloc` / `free`).
 2. **Memory utilization**: `U = peak requested memory / smallest heap that works`.

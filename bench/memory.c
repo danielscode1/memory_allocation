@@ -30,12 +30,13 @@
 
 /* ---- reserved size of a block, read from its header ---------------------
  *
- * Header layouts (from the comments in src/simple_alloc.c and src/segfit_alloc.c).
- * Both put an 8-byte header right before the payload:
+ * Header layouts (from the comments in src/simple_alloc.c, src/segfit_alloc.c and
+ * src/segfit_top_alloc.c). All put an 8-byte header right before the payload:
  *   simple:  { next offset (u32), size (u32) }  size = bytes REQUESTED;
  *                                               the block takes size + 8 bytes
  *   segfit:  { size (u32), flags (u32) }        size = WHOLE block (header and
  *                                               any unsplit leftover included)
+ *   segfit_top: same layout as segfit
  * block_size_ok() is checked on every malloc: if a layout changes, the benchmark
  * stops instead of reporting wrong numbers.
  */
@@ -49,19 +50,20 @@ static uint32_t read_u32(const void *p)
 static size_t block_size(const char *allocator, const void *p)
 {
     if (!strcmp(allocator, "simple")) return read_u32((const char *)p - 4) + HEADER;
-    return read_u32((const char *)p - HEADER);                      /* segfit */
+    return read_u32((const char *)p - HEADER);                      /* segfit, segfit_top */
 }
 
 static int block_size_known(const char *allocator)
 {
-    return !strcmp(allocator, "simple") || !strcmp(allocator, "segfit");
+    return !strcmp(allocator, "simple") || !strcmp(allocator, "segfit")
+        || !strcmp(allocator, "segfit_top");
 }
 
 static int block_size_ok(const char *allocator, size_t requested, size_t reserved)
 {
     if (!strcmp(allocator, "simple"))
         return reserved == requested + HEADER;                  /* exact, no rounding */
-    /* segfit: at least max(request + header, MIN_BLOCK = 20), plus a leftover
+    /* segfit, segfit_top: at least max(request + header, MIN_BLOCK = 20), plus a leftover
      * smaller than MIN_BLOCK when the free block was not split */
     size_t need = requested + HEADER < 20 ? 20 : requested + HEADER;
     return reserved >= need && reserved < need + 20;
@@ -290,7 +292,7 @@ void run_memory(char **workload_sel, int n_workload_sel,
                     s.reserved - s.requested, s.heap_top - s.reserved, min_heap - s.heap_top,
                     s.live_blocks, monotone ? "yes" : "NO");
             fflush(out);
-            fprintf(stderr, "  memory      %-13s %-7s H_min = %10zu B   U = %.3f%s\n",
+            fprintf(stderr, "  memory      %-13s %-10s H_min = %10zu B   U = %.3f%s\n",
                     w->name, a->name, min_heap, (double)peak / (double)min_heap,
                     monotone ? "" : "   (WARNING: not monotone)");
         }
